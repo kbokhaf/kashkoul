@@ -625,12 +625,6 @@
     startGuest();
   }
 
-  window.__ksh = () => ({
-    host: isHost, phase: view && view.phase, players: ((view && view.players) || []).length,
-    msgs: msgCount,
-    guesses: (engine && engine.state.guesses.map(g => g.text)) || null,
-    strokes: (engine && engine.state.strokes.length) || -1
-  });
   setInterval(() => { if (view) updateTimer(view); }, 250);
   window.addEventListener('hashchange', () => location.reload());
   boot();
