@@ -34,6 +34,9 @@
   let onlineIds = [];
   let lastPubSig = '';
   let lastPubAt = 0;
+  let lastSnapAt = 0;
+  let lastPhaseSent = '';
+  let msgCount = 0;
   let probing = 0;
 
   function makeNet() {
@@ -52,9 +55,15 @@
     if (msg.t === 'err') { if (msg.to === me.id) toast(msg.error); return; }
     if (msg.t === 'state') {
       if (isHost) return;
+      msgCount += 1;
       if (msg.snap) snapshot = msg.snap;
-      if (msg.to === me.id) { view = msg.view; hostClaimed = null; scheduleRender(); }
-      else if (msg.to === '*' && !view) { view = msg.view; scheduleRender(); }
+      if (msg.to === me.id) { view = msg.view; hostClaimed = null; scheduleRender(); return; }
+      if (msg.to !== '*') return;
+      const prev = view;
+      const v = personalize(msg.view, me.id);
+      if (prev && prev.word && v.actorId === me.id && prev.round === v.round) { v.word = prev.word; v.icon = prev.icon; }
+      if (!prev || sig(prev) !== sig(v)) { view = v; scheduleRender(); }
+      else { view = v; }
     }
   }
 
@@ -131,11 +140,23 @@
     const now = Date.now();
     if (!force && sigv === lastPubSig && now - lastPubAt < 2000) return;
     lastPubSig = sigv; lastPubAt = now;
-    const snap = sanitize();
-    net.send({ t: 'state', to: '*', from: me.id, view: engine.view(null), snap });
-    st.players.filter(p => p.connected && p.id !== me.id).forEach(p => {
-      net.send({ t: 'state', to: p.id, from: me.id, view: engine.view(p.id) });
-    });
+    const msg = { t: 'state', to: '*', from: me.id, view: engine.view(null) };
+    if (force || st.phase !== lastPhaseSent || now - lastSnapAt > 5000) {
+      msg.snap = sanitize();
+      lastSnapAt = now;
+    }
+    lastPhaseSent = st.phase;
+    net.send(msg);
+    const secret = ['pick', 'ready', 'round', 'steal'].indexOf(st.phase) >= 0;
+    if (secret && st.actorId && st.actorId !== me.id) {
+      net.send({ t: 'state', to: st.actorId, from: me.id, view: engine.view(st.actorId) });
+    }
+  }
+
+  function personalize(v, meId) {
+    const pl = (v.players || []).filter(p => p.id === meId)[0] || null;
+    v.you = pl ? { id: pl.id, name: pl.name, isHost: !!pl.isHost, isActor: !!pl.isActor, team: pl.team, guessed: !!pl.guessed } : null;
+    return v;
   }
 
   let joinTries = 0;
@@ -604,6 +625,12 @@
     startGuest();
   }
 
+  window.__ksh = () => ({
+    host: isHost, phase: view && view.phase, players: ((view && view.players) || []).length,
+    msgs: msgCount,
+    guesses: (engine && engine.state.guesses.map(g => g.text)) || null,
+    strokes: (engine && engine.state.strokes.length) || -1
+  });
   setInterval(() => { if (view) updateTimer(view); }, 250);
   window.addEventListener('hashchange', () => location.reload());
   boot();
