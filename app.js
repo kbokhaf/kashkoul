@@ -137,10 +137,19 @@
     });
   }
 
+  let joinTries = 0;
+
   function startGuest() {
     isHost = false;
     makeNet();
-    net.send({ t: 'action', pid: me.id, action: 'join', args: { name: me.name, id: me.id, rejoinId: me.id } });
+    joinTries = 0;
+    const tryJoin = () => {
+      if (isHost || view || !net) return;
+      joinTries += 1;
+      net.send({ t: 'action', pid: me.id, action: 'join', args: { name: me.name, id: me.id, rejoinId: me.id } });
+      if (joinTries < 25) setTimeout(tryJoin, 2000);
+    };
+    tryJoin();
   }
 
   function onPresence() {
