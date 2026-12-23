@@ -1,0 +1,4 @@
+shots/
+test-*.js
+test-*.py
+__pycache__/
