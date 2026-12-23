@@ -262,6 +262,7 @@
     </div>`;
     document.getElementById('create').onclick = () => {
       roomCode = Math.random().toString(36).slice(2, 6).toUpperCase().replace(/[01]/g, 'A');
+      localStorage.setItem('ksh_owner_' + roomCode, '1');
       location.hash = '#/r/' + roomCode;
       boot();
     };
