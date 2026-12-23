@@ -7,7 +7,7 @@
   function sb() {
     if (!client) {
       client = window.supabase.createClient(SUPA_URL, SUPA_KEY, {
-        realtime: { params: { eventsPerSecond: 25 } },
+        realtime: { params: { eventsPerSecond: 50 } },
         auth: { persistSession: false }
       });
     }
