@@ -531,7 +531,7 @@
       <p class="hintline">${(r.winners || []).length ? 'عرفوها: ' + r.winners.map(esc).join('، ') : esc(r.reason || 'محدش عرفها')}</p>
       ${r.sweep ? '<span class="tagline">الكل عرف · نقط زيادة للكل</span>' : ''}
       <div class="pts">${pts}</div>
-      ${mine && v.you.isHost ? '<div class="cta" id="next" style="width:100%;margin-top:auto">الجولة الجاية</div>' : '<p class="hintline" style="margin-top:auto">الجولة الجاية بتبدأ لوحدها.</p>'}
+      ${v.you.isHost ? '<div class="cta" id="next" style="width:100%;margin-top:auto">الجولة الجاية</div>' : '<p class="hintline" style="margin-top:auto">الجولة الجاية بتبدأ لوحدها.</p>'}
     </div>`;
     const n = document.getElementById('next');
     if (n) n.onclick = () => act('next');
