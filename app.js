@@ -13,7 +13,8 @@
   let net = null;
   let tickTimer = null;
   let renderTimer = null;
-  let canvasEl = null, ctx = null, drawing = false, batch = [], flushAt = 0;
+  let canvasEl = null, ctx = null, drawing = false;
+  let myStrokes = [], myRound = -1;
   let pickDiff = 'سهل', pickSecs = 60;
   let lastPhase = '';
 
@@ -200,6 +201,7 @@
   /* ---------------- canvas ---------------- */
   function paintBoard(strokes) {
     if (!canvasEl) return;
+    if (drawing) return;
     const r = { width: canvasEl.clientWidth, height: canvasEl.clientHeight };
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     if (canvasEl.width !== Math.round(r.width * dpr) || canvasEl.height !== Math.round(r.height * dpr)) {
@@ -217,9 +219,21 @@
     ctx.lineJoin = 'round';
     (strokes || []).forEach(s => {
       if (!s || !s.length) return;
+      if (s.length === 1) {
+        ctx.beginPath();
+        ctx.arc(s[0][0], s[0][1], 2.2, 0, Math.PI * 2);
+        ctx.fillStyle = '#14120F';
+        ctx.fill();
+        return;
+      }
       ctx.beginPath();
       ctx.moveTo(s[0][0], s[0][1]);
-      for (let i = 1; i < s.length; i++) ctx.lineTo(s[i][0], s[i][1]);
+      for (let i = 1; i < s.length - 1; i++) {
+        const mx = (s[i][0] + s[i + 1][0]) / 2, my = (s[i][1] + s[i + 1][1]) / 2;
+        ctx.quadraticCurveTo(s[i][0], s[i][1], mx, my);
+      }
+      const L = s[s.length - 1];
+      ctx.lineTo(L[0], L[1]);
       ctx.stroke();
     });
   }
@@ -231,31 +245,78 @@
       return [Math.round(e.clientX - r.left), Math.round(e.clientY - r.top)];
     };
     canvasEl.style.touchAction = 'none';
-    const flush = () => {
-      if (!batch.length) return;
-      const pts = batch; batch = [];
+    let down = false, live = [], buf = [], lastSent = null, sentAt = 0;
+
+    const style = () => {
+      if (!ctx) ctx = canvasEl.getContext('2d');
+      ctx.strokeStyle = '#14120F'; ctx.fillStyle = '#14120F';
+      ctx.lineWidth = 4; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+    };
+    const dot = p => { style(); ctx.beginPath(); ctx.arc(p[0], p[1], 2.2, 0, Math.PI * 2); ctx.fill(); };
+    const seg = (a, b, c) => {
+      style();
+      ctx.beginPath();
+      if (!a) { ctx.moveTo(b[0], b[1]); ctx.lineTo(c[0], c[1]); }
+      else {
+        ctx.moveTo((a[0] + b[0]) / 2, (a[1] + b[1]) / 2);
+        ctx.quadraticCurveTo(b[0], b[1], (b[0] + c[0]) / 2, (b[1] + c[1]) / 2);
+      }
+      ctx.stroke();
+    };
+    const flush = force => {
+      if (!buf.length) return;
+      if (!force && buf.length < 2) return;
+      const rest = buf; buf = [];
+      const pts = lastSent ? [lastSent].concat(rest) : rest.slice();
+      lastSent = rest[rest.length - 1];
       act('stroke', { points: pts });
     };
+    const addPoint = p => {
+      const n = live.length;
+      if (!n) dot(p);
+      else if (n === 1) seg(null, live[0], p);
+      else seg(live[n - 2], live[n - 1], p);
+      live.push(p);
+      buf.push(p);
+      const t = Date.now();
+      if (t - sentAt > 60) { sentAt = t; flush(false); }
+    };
+    const pointsOf = e => {
+      let list = [];
+      try { if (e.getCoalescedEvents) list = e.getCoalescedEvents() || []; } catch (err) { list = []; }
+      if (!list.length) list = [e];
+      return list.map(pos);
+    };
+
     canvasEl.addEventListener('pointerdown', e => {
       if (!canDraw) return;
-      drawing = true;
+      down = true; drawing = true; live = []; buf = []; lastSent = null; sentAt = 0;
       try { canvasEl.setPointerCapture(e.pointerId); } catch (err) {}
-      const p = pos(e);
-      batch.push(p);
-      ctx.beginPath(); ctx.moveTo(p[0], p[1]);
+      if (e.preventDefault) e.preventDefault();
+      if (!myStrokes.length || myRound !== (view && view.round)) { myStrokes = []; }
+      myStrokes.push(live);
+      pointsOf(e).forEach(addPoint);
+      flush(true);
     });
     canvasEl.addEventListener('pointermove', e => {
-      if (!drawing || !canDraw) return;
-      const p = pos(e);
-      ctx.lineTo(p[0], p[1]); ctx.stroke();
-      batch.push(p);
-      const now = Date.now();
-      if (now - flushAt > 120) { flushAt = now; flush(); }
+      if (!down || !canDraw) return;
+      if (e.preventDefault) e.preventDefault();
+      pointsOf(e).forEach(addPoint);
     });
-    const stop = () => { if (drawing) { drawing = false; flush(); } };
+    const stop = () => {
+      if (!down) return;
+      down = false; flush(true);
+      drawing = false;
+      if (view) setTimeout(() => { if (view && !drawing) paintBoard(strokesFor(view)); }, 120);
+    };
     canvasEl.addEventListener('pointerup', stop);
     canvasEl.addEventListener('pointercancel', stop);
     canvasEl.addEventListener('pointerleave', stop);
+  }
+
+  function strokesFor(v) {
+    if (v && v.you && v.you.isActor && myStrokes.length) return myStrokes;
+    return (v && v.strokes) || [];
   }
 
   /* ---------------- screens ---------------- */
@@ -377,13 +438,17 @@
     document.getElementById('skip').onclick = () => act('skip');
   }
 
+  function postsHtml(v) {
+    return (v.feed || []).filter(f => !f.correct).slice(-4).map((f, i) =>
+      `<div class="postit" style="top:${38 + i * 12}%;inset-inline-start:${i % 2 ? 52 : 8}%">${esc(f.name ? f.name + ': ' : '')}${esc(f.text)}</div>`).join('');
+  }
+
   function roundScreen(v) {
     const mine = v.you && v.you.isActor;
+    if (myRound !== v.round) { myRound = v.round; myStrokes = []; }
     const left = v.endsAt ? Math.max(0, Math.round((v.endsAt - Date.now()) / 1000)) : 0;
-    const posts = (v.feed || []).filter(f => !f.correct).slice(-4).map((f, i) =>
-      `<div class="postit" style="top:${38 + i * 12}%;inset-inline-start:${i % 2 ? 52 : 8}%">${esc(f.name ? f.name + ': ' : '')}${esc(f.text)}</div>`).join('');
     const top = (v.players.slice().sort((a, b) => b.score - a.score)[0] || {});
-    app.innerHTML = `<div class="screen">
+    app.innerHTML = `<div class="screen" id="roundscreen">
       <div class="grain"></div><div class="margin"></div>
       <canvas class="board" id="board"></canvas>
       <div class="hud"><span>${v.teams ? 'فريق ' + (v.teamTurn === 'a' ? '١' : '٢') : 'جولة ' + num(v.round)} / ${num(v.totalRounds)}</span>
@@ -393,16 +458,16 @@
           <div class="hint"><span class="emj">${esc(v.icon || '')}</span><span>رسمة مساعدة — لك لوحدك</span></div></div>`
         : `<div class="wordcard" style="transform:rotate(.6deg)"><div class="k">${esc(v.category)} · ${esc(v.difficulty)}</div>
            <div class="w" style="font-size:20px">${esc((v.players.find(p => p.isActor) || {}).name || '')} بيرسم</div></div>`}
-      ${posts}
-      <div class="scribble">${num(top.score || 0)}<small>نقط ${esc(top.name || '')}</small></div>
-      ${v.phase === 'steal' ? '<div class="stealbar">فرصة الفريق التاني · لو عرف ياخد النقطة</div>' : ''}
+      <div id="posts">${postsHtml(v)}</div>
+      <div class="scribble" id="scrib">${num(top.score || 0)}<small>نقط ${esc(top.name || '')}</small></div>
+      <div id="stealbar">${v.phase === 'steal' ? '<div class="stealbar">فرصة الفريق التاني · لو عرف ياخد النقطة</div>' : ''}</div>
       ${mine
         ? `<div class="guessbar"><button id="clear" style="flex:1">امسح</button><button id="skip" style="flex:1">عدّيت</button></div>`
         : `<div class="guessbar"><input id="guess" placeholder="اسم الحاجة اللي في الرسم" autocomplete="off"><button id="send">ابعت</button></div>`}
     </div>`;
     canvasEl = document.getElementById('board');
     ctx = null;
-    paintBoard(v.strokes);
+    paintBoard(strokesFor(v));
     bindCanvas(mine);
     const send = document.getElementById('send'), guess = document.getElementById('guess');
     if (send && guess) {
@@ -411,9 +476,22 @@
       guess.onkeydown = e => { if (e.key === 'Enter') fire(); };
     }
     const clr = document.getElementById('clear');
-    if (clr) clr.onclick = () => act('clear');
+    if (clr) clr.onclick = () => { myStrokes = []; paintBoard([]); act('clear'); };
     const sk = document.getElementById('skip');
     if (sk) sk.onclick = () => act('skip');
+  }
+
+  function syncRound(v) {
+    updateTimer(v);
+    const p = document.getElementById('posts');
+    const html = postsHtml(v);
+    if (p && p.innerHTML !== html) p.innerHTML = html;
+    const top = (v.players.slice().sort((a, b) => b.score - a.score)[0] || {});
+    const sc = document.getElementById('scrib');
+    if (sc) sc.innerHTML = num(top.score || 0) + '<small>نقط ' + esc(top.name || '') + '</small>';
+    const sb = document.getElementById('stealbar');
+    if (sb) sb.innerHTML = v.phase === 'steal' ? '<div class="stealbar">فرصة الفريق التاني · لو عرف ياخد النقطة</div>' : '';
+    if (!drawing) paintBoard(strokesFor(v));
   }
 
   function revealScreen(v) {
@@ -475,6 +553,7 @@
 
   /* ---------------- render ---------------- */
   let lastSig = '';
+  let roundKey = '';
 
   function sig(v) {
     return JSON.stringify({
@@ -496,7 +575,13 @@
     if (v.phase === 'lobby') return lobby(v);
     if (v.phase === 'pick') return pickScreen(v);
     if (v.phase === 'ready') return readyScreen(v);
-    if (v.phase === 'round' || v.phase === 'steal') return roundScreen(v);
+    if (v.phase === 'round' || v.phase === 'steal') {
+      const k = [v.round, v.actorId, v.phase === 'steal' ? 's' : 'r', v.you.isActor ? 1 : 0].join('|');
+      if (document.getElementById('roundscreen') && k === roundKey) return syncRound(v);
+      roundKey = k;
+      return roundScreen(v);
+    }
+    roundKey = '';
     if (v.phase === 'reveal') { lastPhase = 'reveal'; return revealScreen(v); }
     return finishedScreen(v);
   }
