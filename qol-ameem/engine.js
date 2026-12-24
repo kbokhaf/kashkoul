@@ -1,7 +1,7 @@
 /* قول أميم — محرك اللعبة. حالة على صاحب الغرفة، من غير DOM. */
 (function (root) {
   const HAND = { normal: 5, reversed: 5, teams: 3 };
-  const ROUNDS = { normal: 0, reversed: 0, teams: 4 };
+  const ROUNDS = { normal: 0, reversed: 0, teams: 4, quotes: 8 };
 
   function uid() { return Math.random().toString(36).slice(2, 9); }
   function shuffle(a) { const r = a.slice(); for (let i = r.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); const t = r[i]; r[i] = r[j]; r[j] = t; } return r; }
@@ -33,7 +33,10 @@
       if (kind === "sit") { const n = parseInt(String(id).slice(1), 10); return decks.sits[n - 1] || ""; }
       return "";
     }
-    function cardSrc(kind, id) { return kind === "meme" ? "cards/" + id + ".svg" : ""; }
+    function cardSrc(kind, id) {
+      if (kind !== "meme") return "";
+      return String(id).charAt(0) === "c" ? "custom:" + id : "cards/" + id + ".svg";
+    }
 
     const api = {
       state: st,
@@ -54,7 +57,7 @@
         const p = byId(pid);
         if (!p || p.id !== st.hostId) return { error: "على صاحب الغرفة" };
         if (st.phase !== "lobby") return { error: "الوضع قبل ما نبدأ" };
-        if (["normal", "reversed", "teams"].indexOf(mode) < 0) return { error: "وضع مش معروف" };
+        if (["normal", "reversed", "teams", "quotes"].indexOf(mode) < 0) return { error: "وضع مش معروف" };
         st.mode = mode;
         return { ok: true };
       },
@@ -63,8 +66,21 @@
         const p = byId(pid);
         if (!p || p.id !== st.hostId) return { error: "البدء على صاحب الغرفة" };
         const n = alive().length;
+        if (st.mode === "quotes") {
+          if (!decks.quotes || !decks.quotes.length) return { error: "مفيش أقوال متاحة" };
+          if (n < 2) return { error: "محتاجين لاعبين اتنين" };
+          st.players.forEach(pl => { pl.score = 0; pl.hand = []; });
+          st.quizOrder = shuffle(decks.quotes.map((_, i) => i));
+          st.round = 0;
+          st.totalRounds = Math.min(ROUNDS.quotes, decks.quotes.length);
+          st.history = [];
+          api.nextQuiz();
+          return { ok: true };
+        }
         if (n < (st.mode === "teams" ? 4 : 3)) return { error: st.mode === "teams" ? "فريقين محتاجين ٤ لاعبين" : "محتاجين ٣ لاعبين على الأقل" };
-        st.memeDeck = shuffle(decks.memes.map((_, i) => "m" + String(i + 1).padStart(3, "0")));
+        const baseMemes = decks.memes.map((_, i) => "m" + String(i + 1).padStart(3, "0"));
+        const custom = (opts && opts.customIds) ? opts.customIds.slice() : [];
+        st.memeDeck = shuffle(baseMemes.concat(custom));
         st.sitDeck = shuffle(decks.sits.map((_, i) => "s" + String(i + 1).padStart(3, "0")));
         st.handSize = HAND[st.mode];
         st.round = 0;
@@ -75,6 +91,41 @@
         });
         st.players.forEach(pl => refill(pl));
         api.nextTurn();
+        return { ok: true };
+      },
+
+      nextQuiz() {
+        st.round += 1;
+        if (st.round > st.totalRounds) { st.phase = "finished"; return; }
+        const qi = st.quizOrder[(st.round - 1) % st.quizOrder.length];
+        const item = decks.quotes[qi];
+        const others = shuffle(decks.quotes.filter((x, i) => i !== qi).map(x => x.film));
+        const opts = shuffle([item.film].concat(others.filter((f, i, a) => a.indexOf(f) === i).slice(0, 3)));
+        st.quiz = { idx: qi, q: item.q, film: item.film, year: item.year, genre: item.genre,
+                    options: opts, correct: opts.indexOf(item.film), answers: {}, revealed: false };
+        st.phase = "quiz";
+      },
+
+      answer(pid, choice) {
+        if (st.phase !== "quiz" || !st.quiz) return { error: "مش وقت الإجابة" };
+        const p = byId(pid);
+        if (!p) return { error: "ادخل الغرفة" };
+        if (st.quiz.answers[pid] !== undefined) return { error: "جاوبت خلاص" };
+        const c = Number(choice);
+        if (!(c >= 0 && c < st.quiz.options.length)) return { error: "اختيار مش موجود" };
+        st.quiz.answers[pid] = c;
+        if (c === st.quiz.correct) p.score += 1;
+        const waiting = alive().filter(x => st.quiz.answers[x.id] === undefined);
+        if (!waiting.length) { st.quiz.revealed = true; st.phase = "quiz_reveal"; }
+        return { ok: true };
+      },
+
+      forceAnswer(pid) {
+        const p = byId(pid);
+        if (!p || p.id !== st.hostId) return { error: "على صاحب الغرفة" };
+        if (st.phase !== "quiz") return { error: "مش وقتها" };
+        alive().forEach(x => { if (st.quiz.answers[x.id] === undefined) api.answer(x.id, 0); });
+        st.quiz.revealed = true; st.phase = "quiz_reveal";
         return { ok: true };
       },
 
@@ -135,6 +186,12 @@
       next(pid) {
         const p = byId(pid);
         if (!p || p.id !== st.hostId) return { error: "على صاحب الغرفة" };
+        if (st.mode === "quotes") {
+          if (st.phase !== "quiz_reveal") return { error: "لسه" };
+          if (st.round >= st.totalRounds) { st.phase = "finished"; return { ok: true }; }
+          api.nextQuiz();
+          return { ok: true };
+        }
         if (st.phase !== "reveal") return { error: "لسه" };
         if (st.round >= st.totalRounds) { st.phase = "finished"; return { ok: true }; }
         api.nextTurn();
@@ -160,8 +217,15 @@
           submittedCount: st.subs.length,
           waitingCount: alive().filter(x => x.id !== st.judgeId && !st.subs.some(s => s.pid === x.id)).length,
           subs: st.phase === "judge" ? st.subs.map(s => ({ kind: s.kind, id: s.id, text: s.text, src: cardSrc(s.kind, s.id) })) : [],
+          quiz: st.quiz ? {
+            q: st.quiz.q, options: st.quiz.options, revealed: st.quiz.revealed,
+            film: st.quiz.revealed ? st.quiz.film : "", year: st.quiz.revealed ? st.quiz.year : "",
+            correct: st.quiz.revealed ? st.quiz.correct : -1,
+            yourAnswer: me && st.quiz.answers[me.id] !== undefined ? st.quiz.answers[me.id] : -1,
+            answeredCount: Object.keys(st.quiz.answers).length
+          } : null,
           winner: reveal && st.winnerCard ? { pid: st.winner, kind: st.winnerCard.kind, id: st.winnerCard.id, text: st.winnerCard.text, src: cardSrc(st.winnerCard.kind, st.winnerCard.id), name: (byId(st.winner) || {}).name || "" } : null,
-          players: st.players.map(p => ({ id: p.id, name: p.name, score: p.score, team: p.team, connected: p.connected, submitted: p.submitted, isHost: p.id === st.hostId, isJudge: p.id === st.judgeId })),
+          players: st.players.map(p => ({ id: p.id, name: p.name, score: p.score, team: p.team, connected: p.connected, submitted: p.submitted, isHost: p.id === st.hostId, isJudge: p.id === st.judgeId, answered: st.quiz ? st.quiz.answers[p.id] !== undefined : false })),
           you: me ? {
             id: me.id, name: me.name, isHost: me.id === st.hostId, isJudge: isJudge,
             team: me.team, submitted: me.submitted,
